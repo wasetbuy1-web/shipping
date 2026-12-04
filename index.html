@@ -4464,8 +4464,107 @@
               #ordersPage .ordersToolbar, .ordersCounter, .kanbanColumn, .orderCard { background: var(--cardSolid, #18211d) !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
             }
     </style>
+    <!-- Login gate: one-time login, remembered permanently on this device (localStorage). -->
+    <style>
+      html.authLocked body > *:not(#loginGate) { display: none !important; }
+      #loginGate { display: none; }
+      html.authLocked #loginGate {
+        display: flex; position: fixed; inset: 0; z-index: 99999;
+        align-items: center; justify-content: center; padding: 16px;
+        background: var(--bg, #0a0e0d);
+      }
+      #loginGate form {
+        width: 100%; max-width: 360px; display: grid; gap: 14px;
+        background: var(--cardSolid, #161e1b); border: 1px solid var(--border, rgba(255,255,255,.07));
+        border-radius: var(--radius, 24px); padding: 28px 22px; box-shadow: var(--shadow, none);
+      }
+      #loginGate h1 { margin: 0 0 4px; font-size: 22px; color: var(--textBright, #fff); text-align: center; }
+      #loginGate label { display: grid; gap: 6px; font-size: 14px; color: var(--muted, #8a9a92); }
+      #loginGate input {
+        height: var(--tap, 48px); border-radius: 14px; padding: 0 14px; font: inherit; font-size: 16px;
+        background: var(--bg2, #0d1311); color: var(--text, #e8f0ec);
+        border: 1px solid var(--border, rgba(255,255,255,.07)); outline: none;
+      }
+      #loginGate input:focus { border-color: var(--primary, #12a173); }
+      #loginGate button {
+        height: var(--tap, 48px); border: 0; border-radius: 14px; font: inherit; font-size: 16px; font-weight: 700;
+        background: var(--primary, #12a173); color: #fff; cursor: pointer;
+      }
+      #loginGateError { min-height: 20px; margin: 0; color: var(--danger, #ef4444); font-size: 14px; text-align: center; }
+    </style>
+    <script>
+      // Fast first paint: lock the page unless a saved Supabase session exists.
+      // The real check runs after the Supabase client is created (see initAuthGate).
+      (function () {
+        var hasSession = false;
+        try { hasSession = !!localStorage.getItem('sb-avmlfadkiyyqbwwkfpkb-auth-token'); } catch (e) {}
+        if (!hasSession) document.documentElement.classList.add('authLocked');
+        var resolve;
+        window.authReady = new Promise(function (r) { resolve = r; });
+        window.__resolveAuthReady = function () { if (resolve) { resolve(); resolve = null; } };
+      })();
+    </script>
   </head>
 <body>
+  <div id="loginGate">
+    <form id="loginGateForm" autocomplete="on">
+      <h1>تسجيل الدخول</h1>
+      <label>اسم المستخدم
+        <input id="loginGateUser" name="username" autocomplete="username" required />
+      </label>
+      <label>كلمة المرور
+        <input id="loginGatePass" name="password" type="password" autocomplete="current-password" required />
+      </label>
+      <button type="submit">دخول</button>
+      <p id="loginGateError" role="alert"></p>
+    </form>
+  </div>
+  <script>
+    // Login via Supabase Auth. Session is stored by supabase-js in localStorage
+    // and refreshed automatically, so the user stays logged in on this device.
+    (function () {
+      // Usernames typed on the login screen map to the Supabase Auth email.
+      var USER_EMAILS = { 'anwar': 'anwar@example.com', 'انور': 'anwar@example.com', 'أنور': 'anwar@example.com' };
+      var form = document.getElementById('loginGateForm');
+      var err = document.getElementById('loginGateError');
+      var btn = form.querySelector('button');
+
+      function unlock() {
+        document.documentElement.classList.remove('authLocked');
+        window.__resolveAuthReady();
+      }
+      function lock() { document.documentElement.classList.add('authLocked'); }
+
+      // Called once window.db exists.
+      window.initAuthGate = async function (db) {
+        var res = await db.auth.getSession();
+        if (res.data && res.data.session) unlock(); else lock();
+        db.auth.onAuthStateChange(function (event, session) {
+          if (event === 'SIGNED_OUT' || !session) lock();
+        });
+      };
+
+      form.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        err.textContent = '';
+        var user = document.getElementById('loginGateUser').value.trim().toLowerCase();
+        var pass = document.getElementById('loginGatePass').value;
+        var email = USER_EMAILS[user] || (user.indexOf('@') > 0 ? user : '');
+        if (!email || !window.db) { err.textContent = 'اسم المستخدم أو كلمة المرور غير صحيحة'; return; }
+        btn.disabled = true;
+        var res = await window.db.auth.signInWithPassword({ email: email, password: pass });
+        btn.disabled = false;
+        if (res.error) {
+          err.textContent = /fetch|network/i.test(res.error.message)
+            ? 'تعذر الاتصال، تأكد من الإنترنت'
+            : 'اسم المستخدم أو كلمة المرور غير صحيحة';
+          return;
+        }
+        document.getElementById('loginGatePass').value = '';
+        unlock();
+      });
+    })();
+  </script>
   <main class="wrap">
     <header class="header">
       <div class="headerBrand">
@@ -8772,6 +8871,7 @@ const db = createClient(
 // creating a second one. Module scripts don't share this script's lexical
 // scope, only actual `window` properties.
 window.db = db;
+window.initAuthGate(db);
 
 // All shipping-layer business logic (repository, provider, calculator,
 // cache, health check, retry strategy) now lives in src/shipping/ and is
@@ -8943,6 +9043,9 @@ async function deleteSavedWeightRow(id) {
   window.loadRatesForSelectedCountry = loadRatesForSelectedCountry;
 
   async function initApp() {
+
+  // Orders/weights are readable only after login (RLS), so wait for it.
+  await window.authReady;
 
   await Promise.all([
     loadOrders(),
